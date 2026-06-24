@@ -1,0 +1,10 @@
+bin/
+obj/
+NuGetProbe/bin/
+NuGetProbe/obj/
+local/
+nuget/
+out/
+*.nupkg
+*.snupkg
+appsettings.local.json
