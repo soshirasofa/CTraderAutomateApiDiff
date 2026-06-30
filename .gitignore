@@ -8,3 +8,43 @@ out/
 *.nupkg
 *.snupkg
 appsettings.local.json
+
+# cAlgo workspace defaults
+# Build outputs
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+[Ll]og/
+[Ll]ogs/
+TestResults/
+artifacts/
+*.binlog
+*.algo
+# IDE / user local files
+.vs/
+.idea/
+.vscode/
+*.rsuser
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.sln.iml
+*.DotSettings.user
+# Agent local files
+.claude/settings.local.json
+.claude/recommended-settings.md
+.serena/
+.gemini/
+.kiro/
+# OS / temp files
+Thumbs.db
+.DS_Store
+*.tmp
+*.cache
+
+# Temporary workspace files
+tmp/
+nul
+.claude/
