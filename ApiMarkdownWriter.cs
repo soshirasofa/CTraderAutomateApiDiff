@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 
 // DLL の公開 API を Markdown の一覧にする。
@@ -328,9 +329,10 @@ internal static class ApiMarkdownWriter
         return $"{kind} {name}{baseType}{ifacePart}";
     }
 
-    // フィールドを C# 風の 1 行にする。
+    // フィールドを C# 風の 1 行にする。enum や定数は、値の変更も差分に出るように値まで書く。
     static string FieldSig(FieldInfo f) =>
-        $"{Modifiers(f)} {FriendlyTypeName(f.FieldType)} {f.Name}";
+        $"{Modifiers(f)} {FriendlyTypeName(f.FieldType)} {f.Name}"
+        + (f.IsLiteral ? $" = {FormatConstant(f.GetRawConstantValue())}" : "");
 
     // プロパティを C# 風の 1 行にする。利用者から見える accessor だけを出す。
     static string PropertySig(PropertyInfo p)
@@ -384,9 +386,49 @@ internal static class ApiMarkdownWriter
             : "";
 
         var type = p.ParameterType.IsByRef ? p.ParameterType.GetElementType()! : p.ParameterType;
-        var opt = p.IsOptional ? " = optional" : "";
+        var opt = p.IsOptional ? $" = {DefaultValue(p, type)}" : "";
         return $"{prefix}{FriendlyTypeName(type)} {p.Name}{opt}";
     }
+
+    // 省略できる引数の既定値を文字列にする。enum は数値ではなく、利用者が書く名前で表す。
+    static string DefaultValue(ParameterInfo p, Type type)
+    {
+        if (!p.HasDefaultValue)
+            return "optional";
+
+        var value = p.RawDefaultValue;
+        if (value == null)
+            return type.IsValueType && !IsNullable(type) ? "default" : "null";
+
+        var enumType = IsNullable(type) ? type.GetGenericArguments()[0] : type;
+        if (enumType.IsEnum)
+        {
+            var name = enumType
+                .GetFields(BindingFlags.Public | BindingFlags.Static)
+                .FirstOrDefault(f => Equals(f.GetRawConstantValue(), value))
+                ?.Name;
+            if (name != null)
+                return $"{FriendlyTypeName(enumType)}.{name}";
+        }
+
+        return FormatConstant(value);
+    }
+
+    // 定数を C# の書き方に近い文字列にする。実行環境の言語設定で小数点などが変わらないようにする。
+    static string FormatConstant(object? value) =>
+        value switch
+        {
+            null => "null",
+            bool b => b ? "true" : "false",
+            string text => $"\"{EscapeMd(text)}\"",
+            char c => $"'{c}'",
+            IFormattable number => number.ToString(null, CultureInfo.InvariantCulture),
+            _ => value.ToString() ?? "",
+        };
+
+    // Nullable<T> かを判定する。
+    static bool IsNullable(Type t) =>
+        t.IsGenericType && t.GetGenericTypeDefinition().FullName == "System.Nullable`1";
 
     // 利用者から見える accessor が 1 つでもあるプロパティかを判定する。
     static bool IsPublicishProperty(PropertyInfo p)
@@ -425,7 +467,13 @@ internal static class ApiMarkdownWriter
             mods.Add("static");
         if (m.IsAbstract)
             mods.Add("abstract");
-        if (m.IsVirtual && !m.IsAbstract)
+
+        // IL の virtual には、override と、インターフェースを実装しただけの通常のメソッドも含まれる。
+        // C# の宣言と同じ区別になるよう、NewSlot と Final で見分ける。
+        var isOverride = m.IsVirtual && (m.Attributes & MethodAttributes.NewSlot) == 0;
+        if (isOverride)
+            mods.Add(m.IsFinal ? "sealed override" : "override");
+        else if (m.IsVirtual && !m.IsAbstract && !m.IsFinal)
             mods.Add("virtual");
 
         return string.Join(" ", mods);
@@ -467,7 +515,7 @@ internal static class ApiMarkdownWriter
         if (t.IsArray)
             return FriendlyTypeName(t.GetElementType()!) + "[]";
 
-        if (t.IsGenericType && t.GetGenericTypeDefinition().FullName == "System.Nullable`1")
+        if (IsNullable(t))
             return FriendlyTypeName(t.GetGenericArguments()[0]) + "?";
 
         if (t.IsGenericType)
