@@ -11,6 +11,11 @@
     <NoWarn>$(NoWarn);IL2104;IL3053</NoWarn>
   </PropertyGroup>
 
+  <!-- 旧版が使っていた NuGetProbe の生成物がフォルダーに残っていても、ビルドに混ざらないようにする。 -->
+  <ItemGroup>
+    <Compile Remove="NuGetProbe\**\*.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="ConsoleAppFramework" Version="5.8.1" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
