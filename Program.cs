@@ -953,7 +953,9 @@ internal class Program
 
         static void AddId(ISymbol sym, HashSet<string> ids)
         {
-            var id = DocumentationCommentId.CreateDeclarationId(sym);
+            // CreateDeclarationId は戻り値の型（~System.Boolean など）を付けるため XML の ID と一致しない。
+            // XML ドキュメントと同じ形式の ID を返す GetDocumentationCommentId を使う。
+            var id = sym.GetDocumentationCommentId();
             if (!string.IsNullOrWhiteSpace(id))
                 ids.Add(id!);
         }
