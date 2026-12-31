@@ -1,9 +1,17 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Reflection;
 
 // DLL の公開 API を Markdown の一覧にする。
+[UnconditionalSuppressMessage("Trimming", "IL2026", Justification = InspectedDllOnly)]
+[UnconditionalSuppressMessage("Trimming", "IL2065", Justification = InspectedDllOnly)]
+[UnconditionalSuppressMessage("Trimming", "IL2070", Justification = InspectedDllOnly)]
+[UnconditionalSuppressMessage("Trimming", "IL2075", Justification = InspectedDllOnly)]
 internal static class ApiMarkdownWriter
 {
+    const string InspectedDllOnly =
+        "Only inspects types in an external DLL via MetadataLoadContext, which trimming does not affect.";
+
     static readonly BindingFlags AllDeclared =
         BindingFlags.Instance
         | BindingFlags.Static

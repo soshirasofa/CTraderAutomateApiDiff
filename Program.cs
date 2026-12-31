@@ -1,167 +1,118 @@
+using ConsoleAppFramework;
 using Microsoft.Extensions.Configuration;
 
-internal class Program
+await ConsoleApp.RunAsync(args, ApiDiffCommand.RunAsync);
+
+internal static class ApiDiffCommand
 {
-    static async Task<int> Main(string[] args)
+    // ファイルの更新、レポートの作成、結果の記録を順に行う。
+    /// <summary>Compare the local cTrader Automate API with the NuGet package and write reports.</summary>
+    /// <param name="skipUpdate">Use the files in local/ and nuget/ without checking for updates.</param>
+    /// <param name="force">Regenerate the reports even if nothing has changed.</param>
+    public static async Task<int> RunAsync(bool skipUpdate = false, bool force = false)
     {
-        var toolRoot = ToolPaths.FindToolRoot();
-        var config = new ConfigurationBuilder()
-            .SetBasePath(toolRoot)
-            .AddJsonFile("appsettings.json", optional: false, reloadOnChange: false)
-            .AddJsonFile("appsettings.local.json", optional: true, reloadOnChange: false)
-            .Build();
-
-        var section = config.GetSection("ApiDiff");
-        if (!section.Exists())
-        {
-            Console.Error.WriteLine("Missing config section: ApiDiff");
-            return 1;
-        }
-
-        var outputDir = section["OutputDir"];
-        if (string.IsNullOrWhiteSpace(outputDir))
-        {
-            Console.Error.WriteLine("Missing config: ApiDiff:OutputDir");
-            return 1;
-        }
-        outputDir = ToolPaths.ResolvePath(toolRoot, outputDir);
-        Directory.CreateDirectory(outputDir);
-
         try
         {
-            await ArtifactUpdater.UpdateAsync(
-                section.GetSection("ArtifactUpdate"),
-                toolRoot,
-                outputDir
+            var toolRoot = ToolPaths.FindToolRoot();
+            var section = LoadSettings(toolRoot);
+            var outputDir = ToolPaths.ResolvePath(toolRoot, section["OutputDir"] ?? "");
+            var targets = ReadTargets(section, toolRoot);
+            Directory.CreateDirectory(outputDir);
+
+            var previous = ArtifactManifest.TryLoad(outputDir);
+            var artifacts = skipUpdate
+                ? previous?.Artifacts ?? []
+                : await ArtifactUpdater.UpdateAsync(
+                    section.GetSection("ArtifactUpdate"),
+                    toolRoot,
+                    previous
+                );
+
+            Console.WriteLine($"OutputDir: {outputDir}");
+            Console.WriteLine($"Targets: {targets.Count}");
+            Console.WriteLine();
+
+            // 対象どうしは独立しているので並列に処理し、表示だけを設定の順にそろえる。
+            var results = await Task.WhenAll(
+                targets.Select(target =>
+                    Task.Run(() =>
+                        ReportGenerator.Generate(
+                            target,
+                            outputDir,
+                            previous?.ReportFingerprints?.GetValueOrDefault(target.Name),
+                            force
+                        )
+                    )
+                )
             );
+            foreach (var result in results)
+                Console.WriteLine(result.Log);
+
+            if (targets.Count == 2)
+                WriteHowToDiff(outputDir);
+
+            // 途中で失敗した結果を「作成済み」と扱わないよう、すべて終わってから記録する。
+            var manifestPath = ArtifactManifest.Save(
+                outputDir,
+                artifacts,
+                results.ToDictionary(r => r.Name, r => r.Fingerprint)
+            );
+            Console.WriteLine($"Written: {manifestPath}");
+            Console.WriteLine("Done.");
+            return 0;
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"Artifact update failed: {ex.Message}");
+            Console.Error.WriteLine($"Failed: {ex.Message}");
             return 1;
         }
+    }
 
-        var targets = ReadTargets(section);
+    // 共通の設定に、PC ごとの設定を重ねて読む。
+    static IConfigurationSection LoadSettings(string toolRoot) =>
+        new ConfigurationBuilder()
+            .SetBasePath(toolRoot)
+            .AddJsonFile("appsettings.json", optional: false, reloadOnChange: false)
+            .AddJsonFile("appsettings.local.json", optional: true, reloadOnChange: false)
+            .Build()
+            .GetRequiredSection("ApiDiff");
+
+    // 比較する対象を設定から読む。名前か DLL のない項目は対象にできないため飛ばす。
+    static List<ReportTarget> ReadTargets(IConfigurationSection section, string toolRoot)
+    {
+        var targets = section
+            .GetSection("Targets")
+            .GetChildren()
+            .Where(t =>
+                !string.IsNullOrWhiteSpace(t["Name"]) && !string.IsNullOrWhiteSpace(t["DllPath"])
+            )
+            .Select(t => new ReportTarget(
+                t["Name"]!,
+                ToolPaths.ResolvePath(toolRoot, t["DllPath"]!),
+                string.IsNullOrWhiteSpace(t["XmlPath"])
+                    ? null
+                    : ToolPaths.ResolvePath(toolRoot, t["XmlPath"]!)
+            ))
+            .ToList();
         if (targets.Count == 0)
-        {
-            Console.Error.WriteLine("No targets found. Set ApiDiff:Targets in appsettings.json");
-            return 1;
-        }
-
-        Console.WriteLine($"OutputDir: {outputDir}");
-        Console.WriteLine($"Targets: {targets.Count}");
-        Console.WriteLine();
-
-        foreach (var t in targets)
-        {
-            var dllPath = NormalizeToDllPath(ToolPaths.ResolvePath(toolRoot, t.DllPath));
-            var xmlPath = string.IsNullOrWhiteSpace(t.XmlPath)
-                ? null
-                : ToolPaths.ResolvePath(toolRoot, t.XmlPath);
-
-            var apiOut = Path.Combine(outputDir, $"api_{SafeFileName(t.Name)}.md");
-            Console.WriteLine($"[API] {t.Name}");
-            Console.WriteLine($"  DLL: {dllPath}");
-            if (xmlPath != null)
-                Console.WriteLine($"  XML: {xmlPath}");
-            Console.WriteLine($"  OUT: {apiOut}");
-
-            ApiMarkdownWriter.Write(dllPath, apiOut);
-            if (xmlPath != null && File.Exists(xmlPath))
-            {
-                var repOut = Path.Combine(outputDir, $"doc_mismatch_{SafeFileName(t.Name)}.md");
-                DocMismatchReport.Write(dllPath, xmlPath, repOut, $"{t.Name} (DLL vs XML)");
-                Console.WriteLine($"  MISMATCH: {repOut}");
-            }
-            else if (xmlPath != null)
-            {
-                Console.WriteLine($"  (XML not found; skip mismatch report)");
-            }
-
-            Console.WriteLine();
-        }
-
-        // Optional: if you have exactly 2 targets, also write a small summary file
-        if (targets.Count == 2)
-        {
-            var summary = Path.Combine(outputDir, "HOW_TO_DIFF.txt");
-            File.WriteAllLines(
-                summary,
-                new[]
-                {
-                    "Diff the two API markdown files with:",
-                    "",
-                    "  code --diff api_<Target1>.md api_<Target2>.md",
-                    "or",
-                    "  git diff --no-index api_<Target1>.md api_<Target2>.md",
-                }
+            throw new InvalidOperationException(
+                "No targets found. Set ApiDiff:Targets in appsettings.json."
             );
-            Console.WriteLine($"Written: {summary}");
-        }
-
-        Console.WriteLine();
-        Console.WriteLine("Done.");
-        return 0;
+        return targets;
     }
 
-    // ----------------------------
-    // Config model
-    // ----------------------------
-
-    sealed class Target
+    // 2 つの一覧を比べるコマンドを残す。出力フォルダーだけを見ても次の手順が分かるようにするため。
+    static void WriteHowToDiff(string outputDir)
     {
-        public string Name { get; init; } = "";
-        public string DllPath { get; init; } = "";
-        public string? XmlPath { get; init; }
-    }
-
-    static List<Target> ReadTargets(IConfigurationSection apiDiffSection)
-    {
-        var list = new List<Target>();
-        var targetsSection = apiDiffSection.GetSection("Targets");
-        foreach (var child in targetsSection.GetChildren())
-        {
-            var name = child["Name"] ?? "";
-            var dll = child["DllPath"] ?? "";
-            var xml = child["XmlPath"];
-
-            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(dll))
-                continue;
-
-            list.Add(
-                new Target
-                {
-                    Name = name,
-                    DllPath = dll,
-                    XmlPath = xml,
-                }
-            );
-        }
-        return list;
-    }
-
-    static string SafeFileName(string s)
-    {
-        foreach (var c in Path.GetInvalidFileNameChars())
-            s = s.Replace(c, '_');
-        return s;
-    }
-
-    static string NormalizeToDllPath(string path)
-    {
-        path = Path.GetFullPath(path);
-
-        if (Directory.Exists(path))
-        {
-            var dll = Path.Combine(path, "cAlgo.API.dll");
-            if (!File.Exists(dll))
-                throw new FileNotFoundException($"cAlgo.API.dll not found in directory: {path}");
-            return dll;
-        }
-
-        if (!File.Exists(path))
-            throw new FileNotFoundException($"File not found: {path}");
-
-        return path;
+        File.WriteAllLines(
+            Path.Combine(outputDir, "HOW_TO_DIFF.txt"),
+            [
+                "Diff the two API markdown files with:",
+                "",
+                "  code --diff api_<Target1>.md api_<Target2>.md",
+                "or",
+                "  git diff --no-index api_<Target1>.md api_<Target2>.md",
+            ]
+        );
     }
 }

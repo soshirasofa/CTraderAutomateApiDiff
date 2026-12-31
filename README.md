@@ -1,55 +1,82 @@
+更新日時: 2026-12-31 17:26 JST
+
 # ctrader-automate-api-diff
 
-Personal utility for comparing the local cTrader Automate API reference against the NuGet-distributed API reference.
+ローカルの cTrader Automate API と、NuGet で配布される API を比べるための個人用ツールである。
 
-The tool reads `cAlgo.API.dll` and `cAlgo.API.xml`, generates Markdown API indexes, and reports mismatches between reflected API members and XML documentation entries.
+`cAlgo.API.dll` と `cAlgo.API.xml` を読み、API の一覧と、DLL と XML ドキュメントの食い違いを Markdown に出力する。
 
-## What It Does
+## 処理の流れ
 
-When executed, the tool performs these steps:
+1. 実行ファイルの場所から上へたどり、`appsettings.json` と `CTraderAutomateApiDiff.csproj` があるフォルダーをツールのフォルダーとする。
+2. `appsettings.json` を読み、`appsettings.local.json` があれば上書きする。
+3. `LocalSourceDir` のファイルを `local/` に取り込む。
+4. NuGet.org に `cTrader.Automate` の最新の安定版の番号を問い合わせる。取得済みの版と違うときだけパッケージを取得し、`lib/net6.0` のファイルを `nuget/` に置く。
+5. 対象ごとに API の一覧と不一致レポートを `out/` に出力する。
+6. 取得元、バージョン、ハッシュ、レポートの指紋を `out/artifact-manifest.json` に記録する。
 
-1. Locates the tool root from the compiled application path.
-2. Loads `appsettings.json` and optional `appsettings.local.json`.
-3. Updates local API artifacts from `ArtifactUpdate:LocalSourceDir` when hashes differ.
-4. Restores/builds `NuGetProbe` to resolve the latest stable `cTrader.Automate` package.
-5. Updates NuGet API artifacts from `lib/net6.0` when hashes differ.
-6. Writes API index Markdown files and XML mismatch reports to `out/`.
-7. Writes `out/artifact-manifest.json` with package version, target framework, hashes, sizes, and update status.
+ファイルは SHA256 が変わったときだけ書き換える。DLL、XML、ツール自身のどれも前回と同じなら、レポートの作成を省く（`STATUS: up to date` と表示する）。
 
-## Requirements
+NuGet.org に接続できないときは、取得済みのファイルがあれば警告を出して続行する。取得済みのファイルがなければ失敗する。
 
-- .NET SDK capable of building the tool project.
-- Network access to restore `cTrader.Automate` from NuGet.
-- Local `cAlgo.API.dll` and `cAlgo.API.xml` files.
+## 必要なもの
 
-By default, local API files are expected at:
+- .NET 10 SDK。実行時にも、.NET の標準 DLL を型の解決に使う。
+- NuGet.org への接続（更新を確認するとき）
+- ローカルの `cAlgo.API.dll` と `cAlgo.API.xml`
+- C++ ビルドツール（Native AOT で発行するときだけ）
 
-```text
-../../../API/cAlgo.API.dll
-../../../API/cAlgo.API.xml
-```
+.NET の標準 DLL は、`DOTNET_ROOT`、`C:\Program Files\dotnet` の順に探す。
 
-The path is relative to this tool directory.
+## 使い方
 
-## Usage
+### そのまま実行する
 
-From this directory:
+C++ ビルドツールがなくても使える。
 
 ```powershell
 dotnet run --project CTraderAutomateApiDiff.csproj
 ```
 
-From a parent workspace directory:
+オプションは `--` の後に書く。
 
 ```powershell
-dotnet run --project Sources/Tools/ApiDiff/CTraderAutomateApiDiff.csproj
+dotnet run --project CTraderAutomateApiDiff.csproj -- --skip-update
 ```
 
-All configured relative paths are resolved from the tool directory, not from the current shell directory.
+### Native AOT で発行して実行する
 
-## Outputs
+起動直後のコンパイルがなくなるため、速く動く。
 
-Generated files are written to `out/`:
+```powershell
+dotnet publish CTraderAutomateApiDiff.csproj -c Release -r win-x64 -o artifacts/aot
+artifacts\aot\CTraderAutomateApiDiff.exe
+```
+
+発行時には、解析用ライブラリの内部から IL2026 と IL3001 の警告が出る。ライブラリを更新したときは、`dotnet run` の出力と同じかを確かめる。
+
+実行ファイルは、このフォルダーの中に置いたまま使う。外へ移すと、設定と出力先を見つけられない。
+
+### オプション
+
+| オプション | 動作 |
+|---|---|
+| `--skip-update` | 更新を確認せず、`local/` と `nuget/` にあるファイルを使う |
+| `--force` | 変更がなくても、レポートを作り直す |
+| `--help` | 使い方を表示する |
+
+## C++ ビルドツールの準備
+
+Native AOT の発行には、MSVC のリンカーと Windows SDK が必要である。Visual Studio 本体は不要で、Build Tools for Visual Studio 2022 に次の 2 つを入れれば足りる。
+
+- MSVC v143 - VS 2022 C++ x64/x86 build tools
+- Windows 11 SDK
+
+```powershell
+winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --override "--passive --wait --norestart --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.26100"
+```
+
+## 出力
 
 ```text
 out/api_LocalDocuments-net40.md
@@ -60,48 +87,27 @@ out/artifact-manifest.json
 out/HOW_TO_DIFF.txt
 ```
 
-`artifact-manifest.json` intentionally stores relative destination paths and sanitized source labels. It should not contain machine-specific absolute paths.
+- `api_*.md`: 公開 API の一覧。enum や定数の値、引数の既定値、`override` の区別も含む。
+- `doc_mismatch_*.md`: DLL と XML ドキュメントの片方にしかない項目
+- `artifact-manifest.json`: 取得元とハッシュの記録。PC 固有の絶対パスは含めない。
 
-## Artifact Sources
+2 つの一覧は、次のように比べる。
 
-### LocalDocuments-net40
-
-Uses the local `cAlgo.API.dll` and `cAlgo.API.xml` from:
-
-```json
-{
-  "ApiDiff": {
-    "ArtifactUpdate": {
-      "LocalSourceDir": "../../../API"
-    }
-  }
-}
+```powershell
+git diff --no-index out/api_LocalDocuments-net40.md out/api_NuGet-net6.0.md
 ```
 
-The output name includes `net40` because the currently observed local DLL targets .NET Framework 4.0.
+## 設定
 
-### NuGet-net6.0
+`appsettings.json` の `ApiDiff` に書く。相対パスは、すべてツールのフォルダーを基準にする。
 
-Uses the latest stable `cTrader.Automate` package resolved by `NuGetProbe`.
+| 項目 | 内容 |
+|---|---|
+| `OutputDir` | 出力先 |
+| `ArtifactUpdate:LocalSourceDir` | ローカルの API ファイルがあるフォルダー。既定は `../../../API` |
+| `Targets` | 比較する対象の名前（`Name`）、DLL（`DllPath`）、XML（`XmlPath`） |
 
-The compared files are:
-
-```text
-lib/net6.0/cAlgo.API.dll
-lib/net6.0/cAlgo.API.xml
-```
-
-`cTrader.Automate.SourceGenerators` is not used by this tool because it does not provide the compared `cAlgo.API.dll` / `cAlgo.API.xml` artifacts.
-
-## Updating Behavior
-
-Artifacts are copied into `local/` and `nuget/` only when SHA256 hashes differ.
-
-If the source and destination hashes are identical, the file is treated as `current` and is not overwritten. This avoids unnecessary timestamp-only changes.
-
-## Local Overrides
-
-Committed configuration should remain portable. If your local API directory is different, create `appsettings.local.json` next to `appsettings.json`:
+PC ごとに変えたい設定は、`appsettings.local.json` に書く。このファイルは Git の対象外である。
 
 ```json
 {
@@ -113,33 +119,22 @@ Committed configuration should remain portable. If your local API directory is d
 }
 ```
 
-`appsettings.local.json` is ignored by Git and may contain machine-specific paths.
+対象の名前に `net40` とあるのは、ローカルの DLL が .NET Framework 4.0 向けのためである。
 
-## GitHub / Redistribution Notes
+## 公開時の注意
 
-This repository is intended to store the tool source, not copied API artifacts or generated documentation.
+このリポジトリにはツールのソースだけを置く。次のものはコミットしない。
 
-Do not commit:
-
-- `local/`
-- `nuget/`
-- `out/`
-- `bin/`
-- `obj/`
-- `.nupkg` / `.snupkg`
+- `local/`、`nuget/`、`out/`、`bin/`、`obj/`、`artifacts/`
+- `.nupkg`、`.snupkg`
 - `appsettings.local.json`
 
-`cAlgo.API.dll`, `cAlgo.API.xml`, NuGet package contents, and generated Markdown may contain Spotware/cTrader artifacts or documentation. Keep them local unless the relevant license terms explicitly permit redistribution.
+`cAlgo.API.dll`、`cAlgo.API.xml`、NuGet パッケージの中身、生成した Markdown には、Spotware の成果物やドキュメントが含まれることがある。ライセンスで再配布が認められていない限り、手元だけに置く。
 
-## Build Check
+## ビルドの確認
 
 ```powershell
 dotnet build CTraderAutomateApiDiff.csproj --nologo
 ```
 
-Expected result:
-
-```text
-0 Warning(s)
-0 Error(s)
-```
+警告とエラーが 0 件であることを確かめる。
